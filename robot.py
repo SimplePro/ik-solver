@@ -165,7 +165,7 @@ class RobotArm:
         return T
 
     @classmethod
-    def from_mujoco(cls, xml_path: str, ee_body: str) -> "RobotArm":
+    def from_mujoco(cls, xml_path: str, ee_body: str, home_key: str | None = "home") -> "RobotArm":
         import mujoco   # MuJoCo는 여기서만 필요하므로 함수 안에서 import
 
         model = mujoco.MjModel.from_xml_path(xml_path)
@@ -177,6 +177,7 @@ class RobotArm:
         arm = cls(geometry.make_transform(ee.xmat.reshape(3, 3), ee.xpos))   # M
 
         parent = None
+        qpos_ids = []
         for i in range(model.njnt):
             if model.jnt_type[i] != mujoco.mjtJoint.mjJNT_HINGE:
                 continue                    # 손가락(slide 관절) 등은 제외
@@ -189,6 +190,10 @@ class RobotArm:
                 parent=parent,
             )
             parent = name
+            qpos_ids.append(model.jnt_qposadr[i])
+
+        if home_key is not None and model.nkey > 0:
+            arm.q = model.key(home_key).qpos[qpos_ids]
         return arm
 
     def jacobian(self, q: npt.ArrayLike) -> geometry.ARRAY:
