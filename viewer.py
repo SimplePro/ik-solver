@@ -22,19 +22,22 @@ class _Segment:
 _RED = [0.9, 0.2, 0.2, 0.7]           # 지금 찾는 목표
 _GREEN = [0.2, 0.8, 0.3, 0.7]         # 도달한 목표
 _GRAY = [0.6, 0.6, 0.6, 0.3]          # 아직 차례가 안 온 목표
+_AXIS_COLORS = [[0.9, 0.2, 0.2, 1], [0.2, 0.8, 0.3, 1], [0.2, 0.4, 0.95, 1]]   # x, y, z 축
 
 
 class MujocoViewer:
     """MuJoCo 창에 로봇 자세와 목표를 보여준다. 계산은 하지 않고 표시만 한다."""
 
     def __init__(self, xml_path: str, joint_names: list[str], fast: bool = False,
-                 show_ui: bool = False):
+                 show_ui: bool = False, ee_body: str | None = None):
         """fast: 그림자·반사를 꺼서 렌더링을 가볍게 (GPU가 없는 WSL 등)
         show_ui: MuJoCo 좌우 메뉴 패널을 보일지
+        ee_body: 주면 PoseTarget을 찾는 동안 손끝 좌표축도 그림 (목표 좌표축과 겹치면 성공)
         """
         self._show_ui = show_ui
         self._model = mujoco.MjModel.from_xml_path(xml_path)
         self._data = mujoco.MjData(self._model)
+        self._ee_id = None if ee_body is None else self._model.body(ee_body).id
         # 관절 이름 → qpos 인덱스 (손가락 관절은 건드리지 않음)
         self._qpos_ids = [self._model.joint(name).qposadr[0] for name in joint_names]
         if fast:
@@ -94,7 +97,6 @@ class MujocoViewer:
         with mujoco.viewer.launch_passive(self._model, self._data,
                                           show_left_ui=self._show_ui,
                                           show_right_ui=self._show_ui) as viewer:
-            shown = None                   # 지금 화면에 그려진 목표 상태
             text = None                    # 지금 화면에 떠 있는 글자
             t0 = time.perf_counter()
             while True:
@@ -108,9 +110,7 @@ class MujocoViewer:
                 q, i, k, finished = frames[idx]
                 with viewer.lock():
                     self._set_pose(q)
-                    if (i, finished) != shown:   # 목표 색은 상태가 바뀔 때만 다시 그림
-                        self._draw_targets(viewer.user_scn, segments, i, finished)
-                        shown = (i, finished)
+                    self._draw_scene(viewer.user_scn, segments, i, finished)
                 # 글자는 바뀔 때만 다시 띄움 (set_texts는 느리고, 내부에서 lock을 잡으므로 lock 밖에서 호출)
                 new_text = self._info_text(label, segments, i, k, finished)
                 if new_text != text:
@@ -123,7 +123,7 @@ class MujocoViewer:
             last = len(segments) - 1
             with viewer.lock():
                 self._set_pose(frames[-1][0])    # 마지막 프레임을 건너뛰었어도 최종 자세로
-                self._draw_targets(viewer.user_scn, segments, last, True)
+                self._draw_scene(viewer.user_scn, segments, last, True)
             self._show_text(viewer, self._info_text(label, segments, last,
                                                     len(segments[last].qs) - 1, True))
             while viewer.is_running():
@@ -176,9 +176,18 @@ class MujocoViewer:
             viewer.set_texts((mujoco.mjtFontScale.mjFONTSCALE_150,
                               mujoco.mjtGridPos.mjGRID_TOPLEFT, *text))
 
+    def _draw_scene(self, scn: mujoco.MjvScene, segments, current: int, finished: bool) -> None:
+        """모든 목표를 그리고, 지금 목표가 PoseTarget이면 손끝 좌표축도 그린다."""
+        scn.ngeom = 0
+        self._draw_targets(scn, segments, current, finished)
+        if self._ee_id is not None and isinstance(segments[current].target, PoseTarget):
+            pos = self._data.xpos[self._ee_id]
+            R = self._data.xmat[self._ee_id].reshape(3, 3)
+            for k in range(3):
+                self._add_line(scn, pos, pos + 0.08 * R[:, k], _AXIS_COLORS[k], width=0.004)
+
     def _draw_targets(self, scn: mujoco.MjvScene, segments, current: int, finished: bool) -> None:
         """모든 목표를 그린다. 도달=초록, 지금 찾는 중=빨강, 남은 것=회색."""
-        scn.ngeom = 0
         for j, seg in enumerate(segments):
             if j < current or (j == current and finished and seg.success):
                 color = _GREEN
@@ -195,9 +204,8 @@ class MujocoViewer:
         self._add_sphere(scn, pos, radius=0.03, rgba=color)
 
         if isinstance(target, PoseTarget):               # 목표 자세의 좌표축도 그림
-            axis_colors = [[0.9, 0.2, 0.2, 1], [0.2, 0.8, 0.3, 1], [0.2, 0.4, 0.95, 1]]
             for k in range(3):
-                self._add_line(scn, pos, pos + 0.12 * target.rotation[:, k], axis_colors[k])
+                self._add_line(scn, pos, pos + 0.12 * target.rotation[:, k], _AXIS_COLORS[k])
 
     @staticmethod
     def _add_sphere(scn, pos, radius, rgba) -> None:
